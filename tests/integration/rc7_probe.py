@@ -139,9 +139,11 @@ def login(args, username, port=None, update=None, login_reply="true"):
                 response = b"\0"
                 if channel == "automodpack:handshake":
                     server = json.loads(read_mc_string(packet))
-                    assert server["amVersion"] == "5.0.0-rc.7"
+                    assert server["amVersion"]
+                    if args.automodpack_version:
+                        assert server["amVersion"] == args.automodpack_version
                     assert server["mcVersion"] == "1.21.1" and "neoforge" in server["loaders"]
-                    data = {"loaders": ["neoforge"], "amVersion": "5.0.0-rc.7", "mcVersion": "1.21.1"}
+                    data = {"loaders": ["neoforge"], "amVersion": server["amVersion"], "mcVersion": "1.21.1"}
                     response = b"\1" + mc_string(json.dumps(data))
                 elif channel == "automodpack:data":
                     offered = True
@@ -227,6 +229,18 @@ def verify_download(args, data):
         assert hashlib.sha1(content).hexdigest() == args.object, "Downloaded object checksum differs"
 
 
+def verify_untrusted_certificate(args):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    with connect(args.host, args.port) as sock:
+        assert magic(sock, args.virtual_host) == b"AMOK"
+        try:
+            with context.wrap_socket(sock, server_hostname=args.virtual_host):
+                raise AssertionError("TLS accepted the fixture certificate without a trust anchor")
+        except ssl.SSLCertVerificationError:
+            print("TLS rejected an untrusted certificate")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="127.0.0.1")
@@ -234,6 +248,8 @@ def main():
     parser.add_argument("--backend-port", type=int)
     parser.add_argument("--virtual-host", default="localhost")
     parser.add_argument("--certificate", type=Path)
+    parser.add_argument("--automodpack-version", default="5.0.0-rc.7",
+                        help="Expected AutoModpack server version; empty accepts the advertised upstream version")
     parser.add_argument("--object", help="Optional SHA-1 of an installed fixture object")
     parser.add_argument("--present", action="append", default=[], help="Expected path in the modpack manifest")
     parser.add_argument("--absent", action="append", default=[], help="Removed path in the modpack manifest")
@@ -252,14 +268,15 @@ def main():
         return
     if not args.certificate:
         parser.error("--certificate is required for verifying the fixed TLS transport")
+    verify_untrusted_certificate(args)
 
     def check_player(username):
         def update(data):
             verify_download(args, data)
 
         result, reason, offered = login(args, username, update=update)
-        assert result == "disconnect" and offered
-        assert "Install/Update modpack to join" in reason
+        assert result == "disconnect" and offered, f"Unexpected initial login result: {result} {reason}"
+        assert "Install/Update modpack to join" in reason, reason
 
     check_player("AmvFirst")
     with ThreadPoolExecutor(max_workers=4) as pool:
