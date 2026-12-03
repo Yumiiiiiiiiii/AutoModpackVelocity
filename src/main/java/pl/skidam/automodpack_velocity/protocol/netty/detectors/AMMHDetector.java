@@ -6,10 +6,13 @@ package pl.skidam.automodpack_velocity.protocol.netty.detectors;
 
 import io.netty.buffer.ByteBuf;
 import java.nio.charset.StandardCharsets;
+import io.netty.util.NetUtil;
+import java.util.regex.Pattern;
 
 import static pl.skidam.automodpack_velocity.Constants.MAGIC_AMMH;
 
 public class AMMHDetector {
+    private static final Pattern DNS_HOST = Pattern.compile("[a-zA-Z0-9_.-]+");
 
     private static final byte[] MAGIC_AMMH_ARRAY = {
         (byte) (MAGIC_AMMH >>> 24),
@@ -37,6 +40,7 @@ public class AMMHDetector {
             if (in.readableBytes() < 6) return null;
 
             int len = in.getUnsignedShort(in.readerIndex() + 4);
+            if (len == 0 || len > 254) return new DecodeResult(null, 0);
             int totalLen = 6 + len;
 
             if (in.readableBytes() < totalLen) return null;
@@ -45,6 +49,9 @@ public class AMMHDetector {
             in.getBytes(in.readerIndex() + 6, bytes);
             String hostname = new String(bytes, StandardCharsets.UTF_8);
 
+            if (!DNS_HOST.matcher(hostname).matches() && !NetUtil.isValidIpV6Address(hostname)) {
+                return new DecodeResult(null, 0);
+            }
             return new DecodeResult(hostname, totalLen);
         } catch (Exception ignored) {
             return new DecodeResult(null, 0);

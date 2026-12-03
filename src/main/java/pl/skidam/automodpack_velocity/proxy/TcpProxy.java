@@ -23,12 +23,8 @@ import static pl.skidam.automodpack_velocity.Constants.proxyConfig;
  * Bidirectional TCP proxy that forwards AM protocol connections from clients
  * to the appropriate backend's AutoModpack NettyServer, routing by virtual hostname.
  *
- * <p>Clients always send the AMMH magic handshake (requiresMagic=true in the data
- * packet), which lets the proxy extract the virtual hostname from the first plaintext
- * bytes and look up the correct backend without any per-player global state.
- *
- * <p>If the resolved backend is in <em>shared-port mode</em>, the proxy additionally
- * sends its own AMMH to the backend and consumes the AMOK response.
+ * <p>MAGIC clients send AMMH with a hostname before TLS. The relay forwards AMMH
+ * to the selected backend, verifies its AMOK response and relays it to the client.
  */
 public final class TcpProxy {
 

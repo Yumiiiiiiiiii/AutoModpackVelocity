@@ -14,6 +14,7 @@ public class Constants {
     public static final String MOD_ID = "automodpack";
     // https://github.com/Skidamek/AutoModpack/blob/224a62e78abee10c0ad711e2c7b3c44488ae1b23/core/src/main/java/pl/skidam/automodpack_core/protocol/NetUtils.java#L29
     public static final int MAGIC_AMMH = 0x414D4D48;
+    public static final int MAGIC_AMOK = 0x414D4F4B;
 
     // Login plugin message channel IDs - Must match LoginNetworkingIDs enum names
     // https://github.com/Skidamek/AutoModpack/blob/224a62e78abee10c0ad711e2c7b3c44488ae1b23/src/main/java/pl/skidam/automodpack/networking/LoginNetworkingIDs.java#L11
@@ -30,4 +31,10 @@ public class Constants {
     public static Metrics.Factory metricsFactory;
     public static Jsons.ProxyConfigFieldsV2 proxyConfig;
     public static BackendPortCache backendPortCache;
+
+    public static void debug(String message, Object... args) {
+        if (proxyConfig.debug) {
+            logger.info(message, args);
+        }
+    }
 }

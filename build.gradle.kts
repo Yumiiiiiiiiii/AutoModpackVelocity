@@ -23,13 +23,18 @@ repositories {
     }
 }
 
-val pinnedVelocityVersion = "3.5.0-SNAPSHOT"
-val pinnedVelocityBuild = 593
+val pinnedVelocityVersion = "4.3.1"
+val pinnedVelocityBuild = 45
+val runtimeVelocityVersion = providers.gradleProperty("velocityTestVersion").getOrElse(pinnedVelocityVersion)
+val runtimeVelocityBuild = providers.gradleProperty("velocityTestBuild").map(String::toInt).getOrElse(pinnedVelocityBuild)
 
 val downloadVelocityBuild = tasks.register<DownloadVelocityBuild>("downloadVelocityBuild") {
-    velocityVersion.set(pinnedVelocityVersion)
-    velocityBuild.set(pinnedVelocityBuild)
-    outputFile.set(layout.buildDirectory.file("velocity/$pinnedVelocityVersion/$pinnedVelocityBuild/velocity.jar"))
+    velocityVersion.set(runtimeVelocityVersion)
+    velocityBuild.set(runtimeVelocityBuild)
+    if (runtimeVelocityVersion == pinnedVelocityVersion && runtimeVelocityBuild == pinnedVelocityBuild) {
+        pinnedSha256.set("0844bcabdcdb4f5b875906fd4c3365bc1bb76918e42bc595ed88ad195258dd75")
+    }
+    outputFile.set(layout.buildDirectory.file("velocity/$runtimeVelocityVersion/$runtimeVelocityBuild/velocity.jar"))
 }
 
 dependencies {
@@ -41,15 +46,29 @@ dependencies {
     // bStats
     implementation("org.bstats:bstats-velocity:3.2.1")
 
-    // Additional dependencies
-    compileOnly("io.netty:netty-transport:4.2.10.Final")
+    testImplementation(files(downloadVelocityBuild.flatMap { it.outputFile }))
+    testImplementation(platform("org.junit:junit-bom:5.14.5"))
+    testImplementation("org.junit.jupiter:junit-jupiter")
+    testImplementation("org.mockito:mockito-core:5.25.0")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
 java {
-    toolchain.languageVersion = JavaLanguageVersion.of(21)
+    toolchain.languageVersion = JavaLanguageVersion.of(25)
 }
 
 tasks {
+    withType<JavaCompile>().configureEach {
+        options.encoding = "UTF-8"
+        options.compilerArgs.addAll(listOf("-Xlint:unchecked", "-Werror"))
+    }
+
+    test {
+        useJUnitPlatform()
+        workingDir = layout.buildDirectory.get().asFile
+        systemProperty("io.netty.leakDetection.level", "paranoid")
+    }
+
     build {
         dependsOn(shadowJar)
     }
@@ -70,11 +89,11 @@ tasks {
         // Configure the Velocity version for our task.
         // This is the only required configuration besides applying the plugin.
         // Your plugin's jar (or shadowJar if present) will be used automatically.
-        velocityVersion(pinnedVelocityVersion)
-        build(pinnedVelocityBuild)
+        velocityVersion(runtimeVelocityVersion)
+        build(runtimeVelocityBuild)
 
         downloadPlugins {
-            modrinth("loginphaseproxy", "0.2.0-beta")
+            modrinth("loginphaseproxy", "0.2.1-beta")
         }
     }
 }

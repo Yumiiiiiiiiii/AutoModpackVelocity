@@ -65,5 +65,8 @@ public class AutoModpack {
     @Subscribe
     public void onProxyShutdown(ProxyShutdownEvent event) {
         proxy.stop();
+        if (Constants.backendPortCache != null) {
+            Constants.backendPortCache.close();
+        }
     }
 }

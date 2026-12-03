@@ -7,5 +7,6 @@ public class Jsons {
         public String       address = "";
         public int             port = -1;
         public int   bandwidthLimit = 0;
+        public boolean       debug = false;
     }
 }

@@ -2,6 +2,7 @@ package pl.skidam.automodpack_velocity.proxy.handler;
 
 import com.velocitypowered.api.proxy.server.RegisteredServer;
 import com.velocitypowered.api.proxy.server.ServerInfo;
+import com.velocitypowered.proxy.VelocityServer;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.CompositeByteBuf;
@@ -17,30 +18,20 @@ import pl.skidam.automodpack_velocity.protocol.netty.detectors.HAProxyDetector;
 import pl.skidam.automodpack_velocity.protocol.netty.detectors.MatchResult;
 
 import java.net.InetSocketAddress;
-import java.net.SocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
 
 import static pl.skidam.automodpack_velocity.Constants.logger;
-import static pl.skidam.automodpack_velocity.Constants.MOD_ID;
 import static pl.skidam.automodpack_velocity.Constants.*;
 import static pl.skidam.automodpack_velocity.proxy.TcpProxy.closeOnFlush;
 import static pl.skidam.automodpack_velocity.utils.VelocityHelper.getServersToTry;
 
 public class ProxyFrontendHandler extends ByteToMessageDecoder {
     private boolean proxyCheckFinished = false;
-    private boolean magicCheckFinished = false;
-    private SocketAddress remoteAddress = null;
     private ByteBuf originalBuffer = null;
 
-    private volatile Channel backendChannel;
-
-    @Override
-    public void channelActive(ChannelHandlerContext ctx) {
-        this.remoteAddress = ctx.channel().remoteAddress();
-        ctx.read();
-    }
+    private Channel backendChannel;
 
     @Override
     protected void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) {
@@ -52,21 +43,13 @@ public class ProxyFrontendHandler extends ByteToMessageDecoder {
             proxyCheckFinished = true;
         }
 
-        if (!magicCheckFinished) {
-            MatchResult res = handleMagicCheck(ctx, in, out);
-            if (res == MatchResult.PARTIAL) {
-                return;
-            }
-            magicCheckFinished = true;
-        }
-
-        // AMMH is done — retain and pass all remaining bytes downstream as a regular message.
-        if (in.isReadable()) {
-            out.add(in.retain());
-        }
+        handleMagicCheck(ctx, in, out);
     }
 
     private MatchResult handleProxyCheck(ChannelHandlerContext ctx, ByteBuf in) {
+        if (!(proxyServer instanceof VelocityServer velocity) || !velocity.getConfiguration().isProxyProtocol()) {
+            return MatchResult.MISMATCH;
+        }
         MatchResult result = HAProxyDetector.check(in);
         if (result != MatchResult.MATCHED) {
             return result;
@@ -80,19 +63,23 @@ public class ProxyFrontendHandler extends ByteToMessageDecoder {
         return MatchResult.MATCHED;
     }
 
-    private MatchResult handleMagicCheck(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) {
+    private void handleMagicCheck(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) {
         MatchResult result = AMMHDetector.check(in);
         if (result != MatchResult.MATCHED) {
             if (result == MatchResult.MISMATCH) onMagicMismatch(ctx, in, out);
-            return result;
+            return;
         }
 
         AMMHDetector.DecodeResult decodeResult = AMMHDetector.decode(in);
-        if (decodeResult == null) return MatchResult.PARTIAL;
-        if (decodeResult.hostname() == null) return MatchResult.MISMATCH;
+        if (decodeResult == null) return;
+        if (decodeResult.hostname() == null || in.readableBytes() != decodeResult.consumedBytes()) {
+            debug("AutoModpack rejected malformed AMMH from {}", ctx.channel().remoteAddress());
+            in.skipBytes(in.readableBytes());
+            ctx.close();
+            return;
+        }
 
         onMagicMatch(ctx, in, decodeResult);
-        return MatchResult.MATCHED;
     }
 
     private void onProxyMatch(ChannelHandlerContext ctx, ByteBuf in, HAProxyDetector.DecodeResult result) {
@@ -100,10 +87,6 @@ public class ProxyFrontendHandler extends ByteToMessageDecoder {
         try {
             appendConsumedBytes(ctx, in.readRetainedSlice(result.consumedBytes()));
 
-            if (msg != null && msg.sourceAddress() != null) {
-                remoteAddress = new InetSocketAddress(msg.sourceAddress(), msg.sourcePort());
-                logger.debug("[onProxyMatch] Remote address set to {}", remoteAddress);
-            }
         } catch (Exception e) {
             logger.error("Error processing HAProxy message", e);
         } finally {
@@ -113,7 +96,7 @@ public class ProxyFrontendHandler extends ByteToMessageDecoder {
 
     private void onMagicMatch(ChannelHandlerContext ctx, ByteBuf in, AMMHDetector.DecodeResult result) {
         in.skipBytes(result.consumedBytes());
-        logger.debug("[onMagicMatch] AMMH Hostname: {}", result.hostname());
+        debug("AutoModpack AMMH received host={} from {}", result.hostname(), ctx.channel().remoteAddress());
 
         // Retrieve list of backend servers Velocity will attempt to connect them to based on the hostname
         List<String> serversToTry = getServersToTry(result.hostname());
@@ -138,24 +121,33 @@ public class ProxyFrontendHandler extends ByteToMessageDecoder {
 
         @Override
         protected void channelRead0(ChannelHandlerContext ctx, ByteBuf msg) {
-            backendChannel.writeAndFlush(msg.retain())
-                    .addListener(f -> { if (!f.isSuccess()) closeOnFlush(backendChannel); });
+            Channel backend = backendChannel;
+            if (backend != null && backend.isActive()) {
+                backend.writeAndFlush(msg.retain()).addListener(future -> {
+                    if (!future.isSuccess()) closeOnFlush(ctx.channel());
+                });
+            }
+        }
+
+        @Override
+        public void channelWritabilityChanged(ChannelHandlerContext ctx) {
+            if (backendChannel != null && backendChannel.isActive()) {
+                backendChannel.config().setAutoRead(ctx.channel().isWritable());
+            }
+            ctx.fireChannelWritabilityChanged();
         }
 
         @Override
         public void channelInactive(ChannelHandlerContext ctx) throws Exception {
             Channel bc = backendChannel;
             backendChannel = null;
-            if (bc != null && bc.isActive()) {
-                ((SocketChannel) bc).shutdownOutput();
-            }
+            if (bc != null) closeOnFlush(bc);
             super.channelInactive(ctx);
         }
 
         @Override
         public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
-            logger.warn("Pipeline handler ProxyFrontendHandler.Forwarder exception: {}",
-                    cause.getMessage());
+            debug("AutoModpack client stream failed ({})", cause.getClass().getSimpleName());
             Channel bc = backendChannel;
             backendChannel = null;
             if (bc != null) closeOnFlush(bc);
@@ -164,8 +156,9 @@ public class ProxyFrontendHandler extends ByteToMessageDecoder {
     }
 
     private void tryNextServer(Channel clientChannel, List<String> serversToTry, int index, String hostname) {
+        if (!clientChannel.isActive()) return;
         if (index >= serversToTry.size()) {
-            logger.warn("All {} backend(s) exhausted for host '{}'", serversToTry.size(), hostname);
+            debug("AutoModpack exhausted {} backends for host '{}'", serversToTry.size(), hostname);
             clientChannel.close();
             return;
         }
@@ -180,58 +173,70 @@ public class ProxyFrontendHandler extends ByteToMessageDecoder {
         ServerInfo serverInfo = registered.get().getServerInfo();
         InetSocketAddress serverAddress = serverInfo.getAddress();
 
-        // Look up cached AM port for this backend address
+        // Sync can start before login (for a saved pack). The game port is the canonical
+        // candidate on a cache miss when the backend shares its Minecraft listener.
         Integer amPort = backendPortCache.get(serverAddress);
-        if (amPort == null) {
-            logger.warn("[tryNextServer] No entry found for {}", serverAddress);
-            tryNextServer(clientChannel, serversToTry, index + 1, hostname);
-            return;
-        }
+        tryEndpoint(clientChannel, serversToTry, index, hostname, serverAddress, amPort);
+    }
 
-        InetSocketAddress effectiveAddress;
-        if (amPort == -1) {
-            effectiveAddress = serverAddress;
-        } else {
-            effectiveAddress = new InetSocketAddress(serverAddress.getHostString(), amPort);
-        }
-
-        logger.debug("[tryNextServer] Trying to connect to server: {} (originally {})", effectiveAddress, serverAddress);
-
-        Bootstrap b = new Bootstrap()
-                .group(clientChannel.eventLoop())
-                .channel(clientChannel.getClass())
-                .option(ChannelOption.AUTO_READ, true)
+    private void tryEndpoint(Channel clientChannel, List<String> serversToTry, int index, String hostname,
+                             InetSocketAddress serverAddress, Integer port) {
+        if (!clientChannel.isActive()) return;
+        boolean dedicated = port != null && port != -1 && port != serverAddress.getPort();
+        InetSocketAddress endpoint = !dedicated ? serverAddress
+                : serverAddress.isUnresolved() ? InetSocketAddress.createUnresolved(serverAddress.getHostString(), port)
+                : new InetSocketAddress(serverAddress.getAddress(), port);
+        Runnable retry = () -> {
+            if (dedicated) {
+                backendPortCache.invalidate(serverAddress, port);
+                tryEndpoint(clientChannel, serversToTry, index, hostname, serverAddress, -1);
+            } else {
+                tryNextServer(clientChannel, serversToTry, index + 1, hostname);
+            }
+        };
+        debug("AutoModpack trying host={} backend={} endpoint={} cachedPort={}",
+                hostname, serversToTry.get(index), endpoint, port);
+        Bootstrap b = (proxyConfig.port == -1 && proxyServer instanceof VelocityServer velocity
+                ? velocity.createBootstrap(clientChannel.eventLoop())
+                : new Bootstrap().group(clientChannel.eventLoop()).channel(clientChannel.getClass())
+                    .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, proxyServer.getConfiguration().getConnectTimeout()))
+                .option(ChannelOption.AUTO_READ, false)
+                .option(ChannelOption.TCP_NODELAY, true)
                 .handler(new ChannelInitializer<SocketChannel>() {
                     @Override
                     protected void initChannel(SocketChannel ch) {
                         ch.pipeline().addFirst("traffic-shaper",
                                 TrafficShaper.trafficShaper.getTrafficShapingHandler()
                         );
-                        ch.pipeline().addLast(new ProxyBackendHandler(clientChannel));
+                        ch.pipeline().addLast(new ProxyBackendHandler(clientChannel, retry));
                     }
                 });
 
-        b.connect(effectiveAddress).addListener((ChannelFutureListener) future -> {
+        b.connect(endpoint).addListener((ChannelFutureListener) future -> {
             if (!future.isSuccess()) {
-                logger.warn("Cannot connect to backend '{}' for host '{}': {}; trying next",
-                        serverName, hostname, future.cause().getMessage());
-                tryNextServer(clientChannel, serversToTry, index + 1, hostname); // recurse to next
+                debug("AutoModpack TCP connect failed endpoint={} ({}); retrying",
+                        endpoint, future.cause().getClass().getSimpleName());
+                retry.run();
+                return;
+            }
+            if (!clientChannel.isActive()) {
+                future.channel().close();
                 return;
             }
 
-            logger.debug("[tryNextServer] Established proxy connection {} (client) <-> {} (backend server)",
-                    this.remoteAddress, effectiveAddress);
-
             backendChannel = future.channel();
+            Channel backend = backendChannel;
+            backend.pipeline().get(ProxyBackendHandler.class).expectMagic(backend);
 
             byte[] hostBytes = hostname.getBytes(StandardCharsets.UTF_8);
             ByteBuf ammh = backendChannel.alloc().buffer(6 + hostBytes.length);
             ammh.writeInt(Constants.MAGIC_AMMH);
             ammh.writeShort(hostBytes.length);
             ammh.writeBytes(hostBytes);
-            backendChannel.writeAndFlush(ammh);
-
-            clientChannel.config().setAutoRead(true);
+            backend.writeAndFlush(ammh).addListener(write -> {
+                if (write.isSuccess()) backend.config().setAutoRead(clientChannel.isWritable());
+                else backend.close();
+            });
         });
     }
 
@@ -248,6 +253,7 @@ public class ProxyFrontendHandler extends ByteToMessageDecoder {
             fallbackToOriginalPipeline(ctx, in, out);
         } else {
             // Not a shared-port and no AMMH magic — unknown client, just close.
+            in.skipBytes(in.readableBytes());
             ctx.close();
         }
     }
@@ -294,7 +300,7 @@ public class ProxyFrontendHandler extends ByteToMessageDecoder {
 
     private void safeReleaseOriginalBuffer() {
         if (originalBuffer != null) {
-            if (originalBuffer.refCnt() > 0) originalBuffer.release();
+            originalBuffer.release();
             originalBuffer = null;
         }
     }

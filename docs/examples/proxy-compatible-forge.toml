@@ -1,0 +1,7 @@
+# 既存ファイルの forwarding セクションに反映する。
+version = 2.0
+
+[forwarding]
+enabled = true
+mode = "MODERN"
+secret = "REPLACE_WITH_THE_CONTENTS_OF_VELOCITY_FORWARDING_SECRET"

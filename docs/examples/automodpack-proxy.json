@@ -1,0 +1,8 @@
+{
+  "DO_NOT_CHANGE_IT": 2,
+  "proxyHost": true,
+  "address": "play.example.com",
+  "port": -1,
+  "bandwidthLimit": 0,
+  "debug": false
+}
