@@ -203,7 +203,18 @@ def verify_download(args, data):
 
     status, body = get("/head")
     assert status == 200, f"Authenticated manifest returned HTTP {status}"
-    assert json.loads(body), "Empty modpack manifest"
+    manifest = json.loads(body)
+    assert manifest, "Empty modpack manifest"
+    if args.present or args.absent:
+        groups = (
+            group for category in manifest["policy"]["categories"].values()
+            for group in category.values()
+        )
+        files = {path for group in groups for path in group["files"]}
+        for path in args.present:
+            assert path in files, f"Expected manifest entry {path}"
+        for path in args.absent:
+            assert path not in files, f"Obsolete manifest entry {path}"
     bad_status, _ = get("/head", "A" * 43)
     assert bad_status in (401, 403), f"Invalid secret returned HTTP {bad_status}"
 
@@ -224,6 +235,9 @@ def main():
     parser.add_argument("--virtual-host", default="localhost")
     parser.add_argument("--certificate", type=Path)
     parser.add_argument("--object", help="Optional SHA-1 of an installed fixture object")
+    parser.add_argument("--present", action="append", default=[], help="Expected path in the modpack manifest")
+    parser.add_argument("--absent", action="append", default=[], help="Removed path in the modpack manifest")
+    parser.add_argument("--repeat", type=int, default=0, help="Additional sequential login and download cycles")
     parser.add_argument("--expect", choices=("fixed", "baseline"), default="fixed")
     args = parser.parse_args()
 
@@ -251,9 +265,15 @@ def main():
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(check_player, ("AmvFirst", "AmvSecond", "AmvThird", "AmvFourth")))
     print("First and repeated login offers, concurrent MAGIC/TLS, and authentication passed")
+    for _ in range(args.repeat):
+        check_player("AmvRepeat")
+    if args.repeat:
+        print(f"{args.repeat} additional login and download cycles passed")
     result, _, offered = login(args, "AmvFirst", login_reply="false")
     assert result == "play" and offered, "Post-sync login did not reach the Minecraft play phase"
     print("Post-sync login reached the Minecraft play phase")
+    if args.present or args.absent:
+        print("Modpack manifest entries matched the expected published generation")
     if args.backend_port:
         result, reason, _ = login(args, "AmvDirect", port=args.backend_port)
         assert result == "disconnect" and ("velocity" in reason.lower() or "forward" in reason.lower())

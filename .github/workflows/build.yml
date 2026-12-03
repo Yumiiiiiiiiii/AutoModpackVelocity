@@ -30,10 +30,14 @@ jobs:
           python-version: '3.12'
       - name: Compile and test
         run: ./gradlew check shadowJar
-      - name: Test the shared port with Velocity and NeoForge
+      - name: Test the shared port on IPv4
         run: |
           python tests/integration/run_fixture.py --accept-eula \
             --plugin build/libs/AutoModpackVelocity-*.jar --workspace "$RUNNER_TEMP/amv-fixture"
+      - name: Test the shared port on IPv6
+        run: |
+          python tests/integration/run_fixture.py --accept-eula --ipv6 \
+            --plugin build/libs/AutoModpackVelocity-*.jar --workspace "$RUNNER_TEMP/amv-fixture-ipv6"
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
@@ -42,6 +46,9 @@ jobs:
             ${{ runner.temp }}/amv-fixture/neoforge/install.log
             ${{ runner.temp }}/amv-fixture/neoforge/server.log
             ${{ runner.temp }}/amv-fixture/velocity/server.log
+            ${{ runner.temp }}/amv-fixture-ipv6/neoforge/install.log
+            ${{ runner.temp }}/amv-fixture-ipv6/neoforge/server.log
+            ${{ runner.temp }}/amv-fixture-ipv6/velocity/server.log
       - name: Generate and check SHA-256
         working-directory: build/libs
         run: |

@@ -85,6 +85,7 @@ def latest_automodpack():
 def configure(backend, proxy, host, backend_port, proxy_port):
     secret = secrets.token_hex(32)
     address = f"[{host}]" if ":" in host else host
+    approved_proxy = "0:0:0:0:0:0:0:1" if host == "::1" else host
     (backend / "eula.txt").write_text("eula=true\n", encoding="utf-8")
     (backend / "server.properties").write_text(
         f"server-ip={host}\nserver-port={backend_port}\nonline-mode=false\n"
@@ -93,7 +94,7 @@ def configure(backend, proxy, host, backend_port, proxy_port):
     (backend / "config").mkdir(exist_ok=True)
     (backend / "config/proxy-compatible-forge.toml").write_text(
         f'version = 2.0\n[forwarding]\nmode = "MODERN"\nsecret = "{secret}"\nenabled = true\n'
-        f'approvedProxyHosts = ["{host}"]\n', encoding="utf-8"
+        f'approvedProxyHosts = ["{approved_proxy}"]\n', encoding="utf-8"
     )
     (backend / "automodpack").mkdir(exist_ok=True)
     (backend / "automodpack/server.conf").write_text(
